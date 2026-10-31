@@ -81,6 +81,10 @@ PRODUCT_DEFAULT_DEV_CERTIFICATE := vendor/lunaris-priv/keys/releasekey
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/sensors/hals.conf:$(TARGET_COPY_OUT_VENDOR)/etc/sensors/hals.conf
 
+# Display device config
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/displayconfig/display_id_4630946693002713985.xml:$(TARGET_COPY_OUT_PRODUCT)/etc/displayconfig/display_id_4630946693002713985.xml
+
 # Shipping API level
 PRODUCT_SHIPPING_API_LEVEL := 28
 
