@@ -1,0 +1,49 @@
+From 58067fa57a45bd8f18e64b8e365a377143e1baf7 Mon Sep 17 00:00:00 2001
+From: NoCache-69 <chethangowdasj86@gmail.com>
+Date: Sat, 12 Dec 2026 15:42:33 +0000
+Subject: [PATCH] libaudioclient: Cap the HAL latency used to size track
+ buffers
+
+calculateMinFrameCount() makes the track buffer cover the whole HAL
+latency. With A2DP offload that latency also includes the encoder and
+sink delay, so it grows from 80 ms to about 320 ms and the minimum
+buffer from 3844 to 15376 frames.
+
+That is more than the buffer queue of some OpenSL ES clients holds.
+Each refill drains the queue, and wilhelm stops the track whenever the
+queue is empty. With MX Player's HW+/SW decoders over Bluetooth, this
+stops and restarts the player about every 200 ms.
+
+Cap the latency used for sizing at 100 ms. The latency reported to
+clients is unchanged, so A/V sync is not affected.
+
+Signed-off-by: NoCache-69 <chethangowdasj86@gmail.com>
+---
+ media/libaudioclient/AudioSystem.cpp | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/media/libaudioclient/AudioSystem.cpp b/media/libaudioclient/AudioSystem.cpp
+index 13509d9..95237e8 100644
+--- a/media/libaudioclient/AudioSystem.cpp
++++ b/media/libaudioclient/AudioSystem.cpp
+@@ -457,8 +457,15 @@ int AudioSystem::logToLinear(float volume) {
+ /* static */ size_t AudioSystem::calculateMinFrameCount(
+         uint32_t afLatencyMs, uint32_t afFrameCount, uint32_t afSampleRate,
+         uint32_t sampleRate, float speed /*, uint32_t notificationsPerBufferReq*/) {
+-    // Ensure that buffer depth covers at least audio hardware latency
+-    uint32_t minBufCount = afLatencyMs / ((1000 * afFrameCount) / afSampleRate);
++    // Ensure that buffer depth covers at least audio hardware latency.
++    // With A2DP offload the HAL latency also includes the encoder and sink delay (200 ms or more),
++    // which is not buffering the client has to cover. Sizing for it makes the track larger than
++    // the buffer queue of some OpenSL ES clients, so the queue runs empty on every refill and
++    // the player keeps stopping and restarting. Cap the latency used for sizing only; the
++    // latency reported to clients for A/V sync is not affected.
++    constexpr uint32_t kMaxLatencyForSizingMs = 100;
++    uint32_t minBufCount = std::min(afLatencyMs, kMaxLatencyForSizingMs)
++            / ((1000 * afFrameCount) / afSampleRate);
+     if (minBufCount < 2) {
+         minBufCount = 2;
+     }
+-- 
+2.43.0
+

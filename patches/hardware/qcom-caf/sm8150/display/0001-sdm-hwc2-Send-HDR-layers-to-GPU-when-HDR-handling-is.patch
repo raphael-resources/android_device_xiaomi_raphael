@@ -1,0 +1,41 @@
+From e51af3ae9c1b02fbefe29d3f40d07e77e71a7eea Mon Sep 17 00:00:00 2001
+From: NoCache-69 <chethangowdasj86@gmail.com>
+Date: Tue, 8 Dec 2026 17:39:19 +0000
+Subject: [PATCH] sdm: hwc2: Send HDR layers to GPU when HDR handling is
+ disabled
+
+With vendor.display.hwc_disable_hdr set, BT.2020 PQ/HLG layers were
+still composed on a pipe, just without HDR handling: the panel stays
+in its SDR P3 mode and the buffer is scanned out with no tonemapping,
+so HDR video (e.g. HLG reels) looks washed out. It only looked right
+while an overlay such as the volume panel or the notification shade
+forced client composition.
+
+Mark these layers skip so SurfaceFlinger composes them and tonemaps
+them to the output dataspace.
+
+Change-Id: I0aae01432816edeccee314eb00d70dfe77532136
+Signed-off-by: NoCache-69 <chethangowdasj86@gmail.com>
+---
+ sdm/libs/hwc2/hwc_display.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/sdm/libs/hwc2/hwc_display.cpp b/sdm/libs/hwc2/hwc_display.cpp
+index 2e6c8b3..f5171d1 100644
+--- a/sdm/libs/hwc2/hwc_display.cpp
++++ b/sdm/libs/hwc2/hwc_display.cpp
+@@ -739,6 +739,11 @@ void HWCDisplay::BuildLayerStack() {
+       // Dont honor HDR when its handling is disabled
+       layer->input_buffer.flags.hdr = true;
+       layer_stack_.flags.hdr_present = true;
++    } else if (hdr_layer) {
++      // With HDR handling disabled the pipe would scan out the PQ/HLG
++      // BT.2020 buffer as plain SDR, which looks washed out. Hand it to
++      // the client so SurfaceFlinger tonemaps it to the output dataspace.
++      layer->flags.skip = true;
+     }
+ 
+     if (hwc_layer->IsNonIntegralSourceCrop() && !is_secure && !hdr_layer &&
+-- 
+2.43.0
+

@@ -1,0 +1,53 @@
+From 5249ab41c72c6d8ed13abfcad449314a8d9c42c1 Mon Sep 17 00:00:00 2001
+From: ergdevops <115262164+ergdevops@users.noreply.github.com>
+Date: Thu, 1 Oct 2026 22:11:11 +0530
+Subject: [PATCH 1/2] camera: device@3.2-impl: Allow returning HFR video
+ buffers per frame
+
+In constrained high speed mode the result batcher holds video encoder
+buffers until the last frame of the batch completes. When the batch size
+equals the stream's max_buffers (240 fps with batches of 8 and
+max_buffers 8 on raphael's CamX), the framework can only have one batch
+in flight: it can't dequeue buffers for the next batch until all of the
+current one come back. If the HAL needs the next batch's requests to
+finish the current one, recording stalls:
+
+  Camera3-Stream: getBuffer: wait for output buffer return timed out
+      after 8000ms (max_buffers 8)
+  CamX: Hit SOF threshold of [385] consecutive frames with
+      invalidrequestId; triggering watchdog recovery
+
+Add ro.vendor.camera.hfr.batch_video_buffers (default true, the current
+behaviour). When false, video buffers go up as each frame completes, like
+every other stream; metadata and shutter notifications stay batched.
+
+(cherry picked from commit 13bb4971a749ef28871e1a68efb3ace5e3344dba)
+---
+ camera/device/3.2/default/CameraDeviceSession.cpp | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/camera/device/3.2/default/CameraDeviceSession.cpp b/camera/device/3.2/default/CameraDeviceSession.cpp
+index 6e5c714..5524029 100644
+--- a/camera/device/3.2/default/CameraDeviceSession.cpp
++++ b/camera/device/3.2/default/CameraDeviceSession.cpp
+@@ -1004,7 +1004,16 @@ void CameraDeviceSession::postProcessConfigurationLocked(
+             mVideoStreamIds.push_back(stream.id);
+         }
+     }
+-    mResultBatcher.setBatchedStreams(mVideoStreamIds);
++    // Holding video buffers until the whole HFR batch completes means the
++    // framework can only have one batch in flight when the batch size equals
++    // the stream's max_buffers (240 fps on some HALs), and recording stalls if
++    // the HAL needs the next batch to finish the current one. Such devices can
++    // return video buffers per frame; metadata and shutters stay batched.
++    if (property_get_bool("ro.vendor.camera.hfr.batch_video_buffers", true)) {
++        mResultBatcher.setBatchedStreams(mVideoStreamIds);
++    } else {
++        mResultBatcher.setBatchedStreams({});
++    }
+ }
+ 
+ 
+-- 
+2.43.0
+

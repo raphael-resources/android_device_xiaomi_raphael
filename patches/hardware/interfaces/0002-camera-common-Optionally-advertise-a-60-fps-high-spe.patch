@@ -1,0 +1,112 @@
+From 0474251eda50a1bcb40dd3f97e779021b14c67be Mon Sep 17 00:00:00 2001
+From: ergdevops <115262164+ergdevops@users.noreply.github.com>
+Date: Thu, 1 Oct 2026 22:22:14 +0530
+Subject: [PATCH 2/2] camera: common: Optionally advertise a 60 fps high speed
+ preview
+
+The framework sizes constrained high speed request lists as fps_max /
+previewFps, where previewFps is the lowest fps_min advertised for the
+video size (30 or 60). raphael's CamX reports
+
+  1920x1080  30-120 batch 2   120-120 batch 2
+  1920x1080  30-240 batch 4   240-240 batch 4
+
+so previewFps is 30 and the framework sends batches of 4 at 120 fps and
+8 at 240 fps, twice the batch_size_max the HAL reports. The HAL then
+can't keep up: the IFE runs without requests ("Hit SOF threshold ...
+with invalidrequestId") and the framework times out waiting for
+buffers, which stalls the preview and the recording.
+
+Add ro.vendor.camera.hfr.preview_fps. When it's 60, entries with
+fps_min 30 whose batch_size_max only covers fps_max / 60 are advertised
+with fps_min 60, so the framework uses a 60 fps preview and batches the
+HAL can handle. Unset (the default) changes nothing.
+
+(cherry picked from commit 7cfebcb156c9eb2b518e2aa10964702c3a4067ed)
+---
+ camera/common/default/Android.bp       |  1 +
+ camera/common/default/CameraModule.cpp | 42 ++++++++++++++++++++++++++
+ 2 files changed, 43 insertions(+)
+
+diff --git a/camera/common/default/Android.bp b/camera/common/default/Android.bp
+index ad2c139..37c19a4 100644
+--- a/camera/common/default/Android.bp
++++ b/camera/common/default/Android.bp
+@@ -27,6 +27,7 @@ cc_library_static {
+         "-Wall",
+     ],
+     shared_libs: [
++        "libcutils",
+         "liblog",
+         "libgralloctypes",
+         "libhardware",
+diff --git a/camera/common/default/CameraModule.cpp b/camera/common/default/CameraModule.cpp
+index 9960842..097a8cc 100644
+--- a/camera/common/default/CameraModule.cpp
++++ b/camera/common/default/CameraModule.cpp
+@@ -18,6 +18,7 @@
+ #define ATRACE_TAG ATRACE_TAG_CAMERA
+ // #define LOG_NDEBUG 0
+ 
++#include <cutils/properties.h>
+ #include <utils/Trace.h>
+ 
+ #include "CameraModule.h"
+@@ -256,6 +257,46 @@ int CameraModule::init() {
+     return res;
+ }
+ 
++
++// The framework sizes constrained high speed request lists as fps_max /
++// previewFps, where previewFps is the lowest fps_min advertised for the
++// size (30 or 60). Some HALs report fps_min 30 but a batch_size_max that
++// only covers a 60 fps preview (fps_max / 60), so the framework sends
++// batches twice as large as the HAL handles and recording stalls. With
++// ro.vendor.camera.hfr.preview_fps=60, advertise fps_min 60 for those
++// configurations so the batch size matches what the HAL reports.
++static void fixupHighSpeedPreviewFps(CameraMetadata& chars) {
++    if (property_get_int32("ro.vendor.camera.hfr.preview_fps", 0) != 60) {
++        return;
++    }
++    camera_metadata_entry entry =
++            chars.find(ANDROID_CONTROL_AVAILABLE_HIGH_SPEED_VIDEO_CONFIGURATIONS);
++    if (entry.count == 0 || entry.count % 5 != 0) {
++        return;
++    }
++    Vector<int32_t> configs;
++    bool changed = false;
++    for (size_t i = 0; i < entry.count; i += 5) {
++        int32_t fpsMin = entry.data.i32[i + 2];
++        int32_t fpsMax = entry.data.i32[i + 3];
++        int32_t batchMax = entry.data.i32[i + 4];
++        if (fpsMin == 30 && fpsMax % 60 == 0 && batchMax > 0 &&
++                batchMax < fpsMax / 30 && batchMax >= fpsMax / 60) {
++            fpsMin = 60;
++            changed = true;
++        }
++        configs.add(entry.data.i32[i]);
++        configs.add(entry.data.i32[i + 1]);
++        configs.add(fpsMin);
++        configs.add(fpsMax);
++        configs.add(batchMax);
++    }
++    if (changed) {
++        ALOGI("%s: advertising a 60 fps high speed preview", __FUNCTION__);
++        chars.update(ANDROID_CONTROL_AVAILABLE_HIGH_SPEED_VIDEO_CONFIGURATIONS, configs);
++    }
++}
++
+ int CameraModule::getCameraInfo(int cameraId, struct camera_info* info) {
+     ATRACE_CALL();
+     Mutex::Autolock lock(mCameraInfoLock);
+@@ -296,6 +337,7 @@ int CameraModule::getCameraInfo(int cameraId, struct camera_info* info) {
+         CameraMetadata m;
+         m.append(rawInfo.static_camera_characteristics);
+         deriveCameraCharacteristicsKeys(rawInfo.device_version, m);
++        fixupHighSpeedPreviewFps(m);
+         cameraInfo = rawInfo;
+         cameraInfo.static_camera_characteristics = m.release();
+         index = mCameraInfoMap.add(cameraId, cameraInfo);
+-- 
+2.43.0
+
