@@ -1,0 +1,49 @@
+From e485e75f0f7ffa160563f05abdbc8d77bd2dc2df Mon Sep 17 00:00:00 2001
+From: NoCache-69 <chethangowdasj86@gmail.com>
+Date: Sat, 12 Dec 2026 17:34:21 +0000
+Subject: [PATCH] libaaudio: Use a deeper buffer for power saving callback
+ streams
+
+When the client does not set a capacity, a legacy power saving stream
+gets the minimum track buffer. With a 40 ms deep buffer mixer that is
+3844 frames, so only about 40 ms is left when the client is woken to
+refill it.
+
+Chromium based browsers open their media playback streams this way. The
+audio drops out when the browser plays in the background and another
+app is launching.
+
+Ask for 320 ms instead. Power saving streams do not need low latency,
+and clients still read the real position from the stream timestamps.
+Streams that set a capacity are not affected.
+
+Signed-off-by: NoCache-69 <chethangowdasj86@gmail.com>
+---
+ media/libaaudio/src/legacy/AudioStreamTrack.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/media/libaaudio/src/legacy/AudioStreamTrack.cpp b/media/libaaudio/src/legacy/AudioStreamTrack.cpp
+index fbf342f..40c7dd6 100644
+--- a/media/libaaudio/src/legacy/AudioStreamTrack.cpp
++++ b/media/libaaudio/src/legacy/AudioStreamTrack.cpp
+@@ -131,6 +131,17 @@ aaudio_result_t AudioStreamTrack::open(const AudioStreamBuilder& builder)
+             // that is some multiple of the burst size.
+             notificationFrames = 0 - DEFAULT_BURSTS_PER_BUFFER_CAPACITY;
+         }
++
++        // A power saving stream with unspecified capacity would otherwise get the minimum track
++        // buffer, about two mixer periods. That is too little when the app is in the background
++        // and the CPU is busy, for example while another app launches. Latency does not matter
++        // to these clients, so ask for a deeper buffer.
++        if (frameCount == 0 && perfMode == AAUDIO_PERFORMANCE_MODE_POWER_SAVING) {
++            constexpr size_t kPowerSavingCapacityMs = 320;
++            constexpr size_t kFallbackSampleRate = 48000;
++            const size_t sampleRate = getSampleRate() > 0 ? getSampleRate() : kFallbackSampleRate;
++            frameCount = sampleRate * kPowerSavingCapacityMs / 1000;
++        }
+     } else if (getPerformanceMode() == AAUDIO_PERFORMANCE_MODE_POWER_SAVING_OFFLOADED) {
+         streamTransferType = AudioTrack::transfer_type::TRANSFER_SYNC_NOTIF_CALLBACK;
+         callback = wp<AudioTrack::IAudioTrackCallback>::fromExisting(this);
+-- 
+2.43.0
+
